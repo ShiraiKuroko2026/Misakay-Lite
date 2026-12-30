@@ -1,0 +1,56 @@
+# Linux containers; Docker Compose v2.30+ for env_file.format: raw.
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    # Host-private, outside the checkout, mode 0600; readable by the Compose operator.
+    # Set MISAKAY_ADMIN_TOKEN as a plain assignment; use an unquoted random hex/base64url token.
+    # For optional auto-enrollment, add these plain assignments to the same env file:
+    # MISAKAY_PUBLIC_URL=https://agent.misakay.example.com:8443 (dedicated Agent HTTPS origin, no path)
+    # MISAKAY_NODE_CA_KEY=/etc/misakay/tls/node-ca.key (signs node CSRs; must match the -node-ca cert)
+    # MISAKAY_AGENT_DIR=/usr/local/share/misakay/agents (bundled Linux amd64 and arm64 binaries)
+    # MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional PEM trust anchor for Agent only:
+    # Agent downloads and control connections; leave unset to use the Agent host's system roots)
+    env_file:
+      - path: "${MISAKAY_SERVER_ENV_FILE:-/etc/misakay/server.env}"
+        format: raw
+    ports:
+      # Plaintext Web HTTP: keep on host loopback. For remote Web access, use a
+      # TLS-terminating Web reverse proxy; never publish this listener directly.
+      - target: 8080
+        published: "8080"
+        host_ip: "127.0.0.1"
+        protocol: tcp
+      # Agent HTTPS/mTLS: set MISAKAY_BIND_IP in the Compose environment for remote agents.
+      # Prefer a management/private address and restrict access with a firewall. The server
+      # certificate SAN must match the Agent HTTPS endpoint. Connect directly or use TCP
+      # passthrough so mTLS reaches the server; do not use a TLS-terminating Web/CDN proxy.
+      - target: 8443
+        published: "8443"
+        host_ip: "${MISAKAY_BIND_IP:-127.0.0.1}"
+        protocol: tcp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Pre-provision server.crt (with intermediates if needed), server.key and node-ca.crt.
+      # For auto-enrollment, provision node-ca.key and, if configured, server-ca.crt here too.
+      # Ensure UID/GID 65532:65532 can traverse and read them (account for user mapping).
+      - type: bind
+        source: "${MISAKAY_TLS_DIR:-/etc/misakay/tls}"
+        target: /etc/misakay/tls
+        read_only: true
+        bind:
+          create_host_path: false
+      # Mount the parent so initial volume population retains the owned 0700 state subdirectory.
+      # When restoring state, preserve that directory's owner/mode and the 0600 state file.
+      - type: volume
+        source: server-state
+        target: /var/lib
+    restart: unless-stopped
+
+volumes:
+  server-state:
