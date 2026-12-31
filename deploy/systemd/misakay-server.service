@@ -1,0 +1,56 @@
+# Linux with systemd 240+. Before enabling:
+# - Provision a dedicated non-login system user and group named misakay.
+# - Place the Linux cmd/server executable at /usr/local/bin/misakay-server (root-owned, 0755).
+#   For the Web console, build web/ with npm ci and npm run build first, then build cmd/server with -tags webui.
+# - Provision /etc/misakay/server.env (root:root, 0600): MISAKAY_ADMIN_TOKEN as an
+#   unquoted random hex/base64url token. Do not add the token to ExecStart.
+# - For optional auto-enrollment, add these settings to /etc/misakay/server.env:
+#   MISAKAY_PUBLIC_URL=https://agent.misakay.example.com:8443 (dedicated Agent HTTPS origin, no path)
+#   MISAKAY_NODE_CA_KEY=/etc/misakay/tls/node-ca.key (signs node CSRs; must match the -node-ca cert)
+#   MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional private CA for control connections)
+#   MISAKAY_AGENT_DIR is only used by previously generated scripts; new ones download from GitHub.
+# - Provision /etc/misakay/tls/{server.crt,server.key,node-ca.crt}. Allow misakay
+#   to traverse the directory (e.g. root:misakay 0750) and read the PEM files
+#   (e.g. root:misakay 0640); do not let it modify them. Apply the same permissions
+#   to the node CA key and server trust anchor if provisioned for auto-enrollment.
+# - StateDirectory creates /var/lib/misakay; restored state must be owned by
+#   misakay:misakay and the state file must be 0600. Only one process may write it.
+# - Keep the plaintext Web listener on loopback. For remote Web access, put a TLS-terminating
+#   Web reverse proxy in front of it; never expose the HTTP listener directly.
+# - For remote Agent access, override only -agent-listen in an ExecStart drop-in. Use a
+#   management/private address when possible, restrict access with a firewall, and use a
+#   certificate with a SAN matching the Agent HTTPS endpoint. Connect directly or use TCP
+#   passthrough so mTLS reaches this server; do not use a TLS-terminating Web/CDN proxy.
+
+[Unit]
+Description=Misakay control server (Web HTTP and Agent HTTPS/mTLS)
+After=network.target
+
+[Service]
+Type=exec
+User=misakay
+Group=misakay
+EnvironmentFile=/etc/misakay/server.env
+StateDirectory=misakay
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/misakay-server -listen=127.0.0.1:8080 -agent-listen=127.0.0.1:8443 -state /var/lib/misakay/misakay-state.json -agent-tls-cert=/etc/misakay/tls/server.crt -agent-tls-key=/etc/misakay/tls/server.key -node-ca=/etc/misakay/tls/node-ca.crt
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
