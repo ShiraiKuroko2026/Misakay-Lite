@@ -6,7 +6,36 @@ Agent 简介见 [Misakay-Agent](https://github.com/ShiraiKuroko2026/Misakay-Agen
 
 ## Ubuntu 部署（systemd）
 
-以下以控制端与 HTTPS 反向代理在同一台 Ubuntu 服务器、Agent 在独立 Linux 主机为例。命令中的 `panel.example.com`、`agent.example.com` 和 `AGENT_BIND_IP` 都要替换为实际值。控制端建议 Ubuntu 22.04 或更新版本；Agent 安装脚本支持 Linux `amd64` / `arm64`、systemd 240+。
+### 下载并安装控制端（推荐）
+
+在 [Misakay Lite Releases](https://github.com/ShiraiKuroko2026/Misakay-Lite/releases) 下载 Linux `amd64`（`x86_64`）或 `arm64`（`aarch64`）安装包。包内包含已编译的控制端、内嵌 Web 管理台和 systemd 安装脚本，不需要 Go、Node.js 或源码。适用于 Ubuntu 22.04 或更新版本；已有部署请跳到[升级](#升级控制端)。
+
+在控制服务器执行以下命令。第二个参数是这台服务器用于接收 Agent 连接的**本机 IPv4**；第一个参数是 Agent 实际访问的域名或 IPv4，不带端口。仅本机试用时两个参数均可填 `127.0.0.1`。远程 Agent 直连控制端的 `8443/tcp`；经过 NAT 时通常要填写不同的访问地址和监听地址。
+
+```bash
+sudo apt-get update && sudo apt-get install -y openssl curl ca-certificates
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo '仅支持 Linux amd64 / arm64' >&2; exit 1 ;;
+esac
+work=$(mktemp -d)
+cd "$work"
+base=https://github.com/ShiraiKuroko2026/Misakay-Lite/releases/download/v0.1.0
+archive="misakay-server-linux-$arch.tar.gz"
+curl -fsSLO --proto '=https' --proto-redir '=https' "$base/$archive" && \
+  curl -fsSLO --proto '=https' --proto-redir '=https' "$base/SHA256SUMS" && \
+  grep -F "  $archive" SHA256SUMS | sha256sum --check --strict && \
+  tar -xzf "$archive"
+# 确认上面的 SHA-256 显示 OK，再替换下面两个示例地址并安装。
+sudo sh deploy/install-server.sh agent.example.com 192.0.2.10
+```
+
+安装会生成管理员 Token、节点 CA 和 Agent HTTPS 证书，启动 `misakay-server`，并启用自动入组。用 `sudoedit /etc/misakay/server.env` 查看管理员 Token。Agent HTTPS 默认用专用私有 CA，安装脚本会安全地携带其公开证书；服务端证书有效期为 825 天，续签时可用 `/etc/misakay/private/server-ca.key` 保持同一信任链。请妥善保护该私钥和节点 CA 私钥。
+
+Web 默认只监听 `127.0.0.1:8080`。远程访问请[配置 HTTPS 反向代理](#4-配置-web-管理入口)，或在自己的电脑运行 `ssh -N -L 8080:127.0.0.1:8080 用户名@控制服务器`，再打开 `http://127.0.0.1:8080`。安装脚本不会修改防火墙或代理设置。启动后可直接[创建节点组和安装 Agent](#5-让-agent-入组并验证转发)。
+
+以下保留源码构建、使用自有证书及手动配置的完整步骤。命令中的 `panel.example.com`、`agent.example.com` 和 `AGENT_BIND_IP` 要换成实际值。Agent 安装脚本支持 Linux `amd64` / `arm64`、systemd 240+。
 
 | 入口 | 监听或连接方式 | 用途 |
 | --- | --- | --- |
@@ -154,4 +183,18 @@ panel.example.com {
 | Agent 在线但业务端口不通 | 查看已应用版本及上报错误；在入口 Agent 用 `sudo ss -lntup` 核对端口、协议和绑定地址，再检查防火墙与实际出站节点到目标的连通性。私网／回环目标默认不允许，仅在受信场景给实际出站 Agent 显式设置 `-allow-private-targets`。 |
 | 老 Agent 绑定 `127.0.0.1` | 用 `sudo systemctl cat misakay-agent` 核对启动参数。可用新版脚本更新，或以 drop-in 保留原参数并加入 `-bind=0.0.0.0` 或指定入口 IP，之后 `daemon-reload`、重启 Agent，再从外部验证。 |
 
-升级前备份 `/var/lib/misakay/misakay-state.json`、`/etc/misakay/server.env`、证书及 systemd overrides。不要丢弃 Agent 的 `/var/lib/misakay-agent/identity.json`。从旧版单 HTTPS 升级时，控制端二进制和 unit 参数一起更新；尽量让新 `-agent-listen` 继续服务原来的 Agent HTTPS 地址，不要把 Agent 指向 Web 的 `8080`。更新程序和 unit 后重新加载 systemd、重启服务，再验证 Web 登录、Agent 心跳与真实业务流量。
+### 升级控制端
+
+升级前备份 `/var/lib/misakay/`、`/etc/misakay/` 及 systemd unit/drop-in；证书和私钥应加密备份。不要再次运行首次安装脚本，也不要删除 Agent 的 `/var/lib/misakay-agent/identity.json`。
+
+已经使用 Web HTTP / Agent HTTPS 双入口、且可执行文件位于 `/usr/local/bin/misakay-server` 的部署，从新版 Release 下载并按上文验证 SHA-256，解压后替换二进制即可：
+
+```bash
+# arch 与下载的架构一致，例如 amd64 或 arm64。
+sudo install -m 0755 -o root -g root "misakay-server-linux-$arch" /usr/local/bin/misakay-server.new && \
+  sudo mv -f /usr/local/bin/misakay-server.new /usr/local/bin/misakay-server && \
+  sudo systemctl restart misakay-server
+sudo systemctl status misakay-server --no-pager
+```
+
+如果从旧版单 HTTPS 升级，二进制与 unit 参数需要一起更新，参照第 3 节配置新入口和原有自定义参数。尽量让新 `-agent-listen` 继续服务原来的 Agent HTTPS 地址；不要把 Agent 指向 Web 的 `8080`。修改 unit 后运行 `sudo systemctl daemon-reload` 再重启。升级后验证 Web 登录、Agent 心跳和真实转发。
