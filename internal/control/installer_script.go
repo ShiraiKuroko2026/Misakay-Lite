@@ -73,6 +73,13 @@ func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
 // interpolate into systemd's ExecStart, where shell quoting is not applicable.
 var installerOrigin = regexp.MustCompile(`^https://[a-zA-Z0-9.\[\]:-]+/?$`)
 
+// 更新 Release 版本时，须一并更新两种架构的校验值。
+const (
+	agentReleaseURL  = "https://github.com/ShiraiKuroko2026/Misakay-Agent/releases/download/v0.1.0"
+	agentSHA256AMD64 = "872ddda34e09629f16b36b5c68ce4eebd362aa0c7477cfba0fd6b229183a8b61"
+	agentSHA256ARM64 = "3c424dd5b5026d80d88f08aa1839b1b8af1f8b8047d50690e37aefa5ed409864"
+)
+
 func renderInstaller(origin, token string, serverCA []byte) string {
 	if !installerOrigin.MatchString(origin) || strings.IndexByte(token, 0) >= 0 {
 		return installerPreamble + "die 'Invalid installer settings'\n"
@@ -82,6 +89,9 @@ func renderInstaller(origin, token string, serverCA []byte) string {
 	}
 	return strings.NewReplacer(
 		"@ORIGIN@", quote(strings.TrimSuffix(origin, "/")),
+		"@RELEASE_URL@", quote(agentReleaseURL),
+		"@SHA256_AMD64@", quote(agentSHA256AMD64),
+		"@SHA256_ARM64@", quote(agentSHA256ARM64),
 		"@SERVER_CA@", quote(base64.StdEncoding.EncodeToString(serverCA)),
 		"@TOKEN@", quote(token),
 	).Replace(installerPreamble + installerBody)
@@ -100,6 +110,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 
 const installerBody = `
 origin=@ORIGIN@
+release_url=@RELEASE_URL@
 ca_payload=@SERVER_CA@
 service=misakay-agent
 state=/var/lib/misakay-agent
@@ -109,7 +120,7 @@ bin=/usr/local/bin/misakay-agent
 ca=/etc/misakay-agent/server-ca.pem
 unit=/etc/systemd/system/misakay-agent.service
 
-for cmd in id uname systemctl curl flock mktemp install mv rm chmod cat getent useradd runuser; do
+for cmd in id uname systemctl curl sha256sum flock mktemp install mv rm chmod cat getent useradd runuser; do
     command -v "$cmd" >/dev/null 2>&1 || die "Missing prerequisite: $cmd (Debian/Ubuntu: curl, ca-certificates, coreutils, libc-bin, passwd, util-linux, systemd)"
 done
 nologin=$(command -v nologin) || die 'Missing prerequisite: nologin (util-linux)'
@@ -119,8 +130,8 @@ fi
 [ "$(id -u)" = 0 ] || die 'Run this script as root.'
 [ "$(uname -s)" = Linux ] || die 'This installer requires Linux.'
 case "$(uname -m)" in
-    x86_64|amd64) arch=amd64 ;;
-    aarch64|arm64) arch=arm64 ;;
+    x86_64|amd64) arch=amd64; digest=@SHA256_AMD64@ ;;
+    aarch64|arm64) arch=arm64; digest=@SHA256_ARM64@ ;;
     *) die 'Unsupported architecture: expected amd64 or arm64.' ;;
 esac
 version=$(systemctl show --property=Version --value) || die 'A running systemd system manager is required.'
@@ -141,19 +152,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Ignore user curl config and CA environment overrides. Never follow redirects.
+# GitHub asset redirects must stay on HTTPS. The private control CA is only for enrollment.
 unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR
-set --
-unit_ca_arg=
-if [ -n "$ca_payload" ]; then
-    printf '%s' "$ca_payload" | base64 -d > "$work/server-ca.pem"
-    set -- --cacert "$work/server-ca.pem" --capath "$work"
-    unit_ca_arg=" -server-ca=$ca"
-fi
-status=$(curl -q --proto '=https' --globoff --fail --silent --show-error \
-    --connect-timeout 15 --max-time 180 --output "$work/agent" --write-out '%{http_code}' \
-    "$@" -- "$origin/api/v1/agent/download/$arch") || die 'Agent download failed; check the HTTPS origin, CA trust and published binaries.'
+status=$(curl -q --proto '=https' --proto-redir '=https' --location --max-redirs 5 \
+    --globoff --fail --silent --show-error --connect-timeout 15 --max-time 180 \
+    --output "$work/agent" --write-out '%{http_code}' \
+    -- "$release_url/misakay-agent-linux-$arch") || die 'Agent download from GitHub Releases failed; check access to GitHub and its asset hosts.'
 [ "$status" = 200 ] && [ -s "$work/agent" ] || die 'Expected a non-empty Agent binary with HTTP 200.'
+printf '%s  %s\n' "$digest" "$work/agent" | sha256sum --check --status || die 'Agent binary SHA-256 mismatch.'
 
 if ! getent passwd "$service" >/dev/null; then
     useradd --system --user-group --no-create-home --home-dir "$state" --shell "$nologin" "$service"
@@ -173,9 +179,12 @@ install -d -m 0700 -o "$service" -g "$service" -- "$state"
 # completed identity and retries a pending one with the same key.
 chmod 0755 "$work/agent"
 set --
+unit_ca_arg=
 if [ -n "$ca_payload" ]; then
+    printf '%s' "$ca_payload" | base64 -d > "$work/server-ca.pem"
     chmod 0644 "$work/server-ca.pem"
     set -- -server-ca "$work/server-ca.pem"
+    unit_ca_arg=" -server-ca=$ca"
 fi
 chmod 0711 "$work"
 # printf is a shell builtin: the token only reaches the Agent over stdin.

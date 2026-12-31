@@ -117,8 +117,8 @@ func loadEnrollment(c EnrollmentConfig, nodeCA []byte) (*enrollmentOptions, erro
 	if err != nil {
 		return nil, err
 	}
-	if c.NodeCAKey == "" || c.AgentDir == "" {
-		return nil, errors.New("自动入组还需要 MISAKAY_NODE_CA_KEY 和 MISAKAY_AGENT_DIR")
+	if c.NodeCAKey == "" {
+		return nil, errors.New("自动入组还需要 MISAKAY_NODE_CA_KEY")
 	}
 	keyPEM, err := os.ReadFile(c.NodeCAKey)
 	if err != nil {

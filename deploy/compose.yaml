@@ -9,9 +9,8 @@ services:
     # For optional auto-enrollment, add these plain assignments to the same env file:
     # MISAKAY_PUBLIC_URL=https://agent.misakay.example.com:8443 (dedicated Agent HTTPS origin, no path)
     # MISAKAY_NODE_CA_KEY=/etc/misakay/tls/node-ca.key (signs node CSRs; must match the -node-ca cert)
-    # MISAKAY_AGENT_DIR=/usr/local/share/misakay/agents (bundled Linux amd64 and arm64 binaries)
-    # MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional PEM trust anchor for Agent only:
-    # Agent downloads and control connections; leave unset to use the Agent host's system roots)
+    # MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional private CA for control connections)
+    # MISAKAY_AGENT_DIR=/usr/local/share/misakay/agents (only for previously generated scripts)
     env_file:
       - path: "${MISAKAY_SERVER_ENV_FILE:-/etc/misakay/server.env}"
         format: raw

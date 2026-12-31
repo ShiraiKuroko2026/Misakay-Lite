@@ -7,10 +7,8 @@
 # - For optional auto-enrollment, add these settings to /etc/misakay/server.env:
 #   MISAKAY_PUBLIC_URL=https://agent.misakay.example.com:8443 (dedicated Agent HTTPS origin, no path)
 #   MISAKAY_NODE_CA_KEY=/etc/misakay/tls/node-ca.key (signs node CSRs; must match the -node-ca cert)
-#   MISAKAY_AGENT_DIR=/usr/local/share/misakay/agents (install misakay-agent-linux-amd64
-#   and misakay-agent-linux-arm64 there, root-owned and readable by misakay)
-#   MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional PEM trust anchor for Agent only:
-#   Agent downloads and control connections; leave unset to use the Agent host's system roots)
+#   MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt (optional private CA for control connections)
+#   MISAKAY_AGENT_DIR is only used by previously generated scripts; new ones download from GitHub.
 # - Provision /etc/misakay/tls/{server.crt,server.key,node-ca.crt}. Allow misakay
 #   to traverse the directory (e.g. root:misakay 0750) and read the PEM files
 #   (e.g. root:misakay 0640); do not let it modify them. Apply the same permissions

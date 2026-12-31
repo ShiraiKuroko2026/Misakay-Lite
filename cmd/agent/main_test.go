@@ -466,7 +466,7 @@ func TestAgentEnrollmentWithControl(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	serverCA := testServerCA(t, server)
-	settings := control.EnrollmentConfig{PublicURL: server.URL, NodeCAKey: keyPath, AgentDir: dir, ServerCA: serverCA}
+	settings := control.EnrollmentConfig{PublicURL: server.URL, NodeCAKey: keyPath, ServerCA: serverCA}
 	statePath, nodeCAPEM := filepath.Join(dir, "state.json"), []byte(testCertificatePEM(ca.Raw))
 	reloadControl := func() {
 		t.Helper()
@@ -542,6 +542,13 @@ func TestAgentEnrollmentWithControl(t *testing.T) {
 		}
 		if !strings.Contains(reply.Script, "\norigin='"+server.URL+"'\n") {
 			t.Fatal("installer origin does not point to the Agent TLS server")
+		}
+		if !strings.Contains(reply.Script, "\nrelease_url='https://github.com/ShiraiKuroko2026/Misakay-Agent/releases/download/v0.1.0'\n") ||
+			!strings.Contains(reply.Script, `"$release_url/misakay-agent-linux-$arch"`) ||
+			!strings.Contains(reply.Script, `--proto-redir '=https'`) ||
+			!strings.Contains(reply.Script, `sha256sum --check --status`) ||
+			strings.Contains(reply.Script, "/api/v1/agent/download/") {
+			t.Fatal("installer must use HTTPS GitHub release assets with checksum verification")
 		}
 		if !strings.Contains(reply.Script, " -bind=0.0.0.0 ") {
 			t.Fatal("installer does not bind the Agent to 0.0.0.0")

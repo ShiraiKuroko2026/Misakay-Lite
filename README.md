@@ -11,22 +11,21 @@ Agent 简介见 [Misakay-Agent](https://github.com/ShiraiKuroko2026/Misakay-Agen
 | 入口 | 监听或连接方式 | 用途 |
 | --- | --- | --- |
 | Web 管理台 | `127.0.0.1:8080`，仅本机 HTTP | HTTPS 反向代理转发至此；不要直接暴露明文端口 |
-| Agent 控制入口 | `https://agent.example.com:8443` | 注册、下载、配置同步和心跳；Agent 直连或使用 TCP 透传，不能走终止 TLS 的 Web/CDN 代理 |
+| Agent 控制入口 | `https://agent.example.com:8443` | 注册、配置同步和心跳；Agent 直连或使用 TCP 透传，不能走终止 TLS 的 Web/CDN 代理 |
+| Agent 下载 | [Misakay-Agent Releases](https://github.com/ShiraiKuroko2026/Misakay-Agent/releases) | 安装脚本从 GitHub 下载并校验二进制，节点需要能访问 GitHub 及其下载域名 |
 | Agent 中继 | Agent 主机的 `9443/tcp` | 仅中继或出口节点需要允许对应的上一跳访问 |
 | 业务入口 | 转发规则指定的端口和协议 | 外部客户端连接入口 Agent，而不是连接控制端 |
 
 ### 1. 准备程序与系统账户
 
-需要四个文件：控制端程序 `misakay-server-linux-amd64`（内嵌 Web 管理台）、两种架构的 Agent 二进制，以及部署随附的 `deploy/systemd/misakay-server.service`。如果手头有完整源码，可在源码根目录使用 Go 1.25+ 和 Node.js 22 构建：
+准备内嵌 Web 管理台的控制端程序和仓库提供的 systemd unit。在源码根目录使用 Go 1.25+ 和 Node.js 22 构建：
 
 ```bash
 (cd web && npm ci && npm run build)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -tags webui -o misakay-server-linux-amd64 ./cmd/server
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -o misakay-agent-linux-amd64 ./cmd/agent
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -o misakay-agent-linux-arm64 ./cmd/agent
 ```
 
-ARM64 控制服务器请将第一条 `go build` 的 `GOARCH` 改为 `arm64`，并使用对应产物。将文件传到控制服务器，从包含这些文件的目录安装：
+ARM64 控制服务器请将 `GOARCH` 改为 `arm64`，并使用对应产物。在控制服务器上，从包含程序和 `deploy/` 的目录安装：
 
 ```bash
 sudo apt-get update
@@ -35,12 +34,10 @@ getent passwd misakay >/dev/null || sudo useradd --system --user-group \
   --no-create-home --home-dir /var/lib/misakay --shell /usr/sbin/nologin misakay
 sudo install -d -m 0750 -o root -g misakay /etc/misakay/tls
 sudo install -m 0755 misakay-server-linux-amd64 /usr/local/bin/misakay-server
-sudo install -d -m 0755 /usr/local/share/misakay/agents
-sudo install -m 0755 misakay-agent-linux-amd64 misakay-agent-linux-arm64 /usr/local/share/misakay/agents/
 sudo install -m 0644 deploy/systemd/misakay-server.service /etc/systemd/system/misakay-server.service
 ```
 
-当前安装脚本从控制端下载 Agent；即使另外在 GitHub 分发二进制，也需将两种架构的文件放入控制端下载目录。不要把源码目录当作状态或证书目录。
+新生成的脚本从 [Misakay-Agent v0.1.0](https://github.com/ShiraiKuroko2026/Misakay-Agent/releases/tag/v0.1.0) 下载对应架构的二进制并校验 SHA-256；控制端无需托管二进制。已发出的旧脚本仍用原控制端下载入口，可保留 `MISAKAY_AGENT_DIR` 和原文件直到旧脚本过期，或改用新生成的脚本。不要把源码目录当作状态或证书目录。
 
 ### 2. 配置 Agent TLS 和节点 CA
 
@@ -98,7 +95,6 @@ sudoedit /etc/misakay/server.env
 ```ini
 MISAKAY_PUBLIC_URL=https://agent.example.com:8443
 MISAKAY_NODE_CA_KEY=/etc/misakay/tls/node-ca.key
-MISAKAY_AGENT_DIR=/usr/local/share/misakay/agents
 # 仅私有 CA 场景取消注释：
 # MISAKAY_SERVER_CA=/etc/misakay/tls/server-ca.crt
 ```
@@ -119,13 +115,14 @@ sudo systemctl status misakay-server --no-pager
 curl -fsS http://127.0.0.1:8080/ >/dev/null
 ```
 
-在设置好 Agent 域名、证书和防火墙后，从 Agent 所在网络验证下载入口：
+从 Agent 所在网络分别验证 GitHub 下载和控制端 TLS：
 
 ```bash
-curl -fsSI https://agent.example.com:8443/api/v1/agent/download/amd64
+curl -fsSIL --proto '=https' --proto-redir '=https' https://github.com/ShiraiKuroko2026/Misakay-Agent/releases/download/v0.1.0/misakay-agent-linux-amd64
+curl -sS -o /dev/null -w '%{http_code}\n' https://agent.example.com:8443/api/v1/agent/enroll
 ```
 
-若使用私有 CA，在上面的 `curl` 加 `--cacert /path/to/server-ca.crt`，不要使用 `-k`。正常返回 `200`。详细日志可用 `sudo journalctl -u misakay-server -n 100 --no-pager` 查看。
+第一条在重定向后应返回 `200`；第二条用 GET 探测，预期为 `405`（注册需要 POST）。若控制端使用私有 CA，只给第二条命令加 `--cacert /path/to/server-ca.crt`，不要使用 `-k`。详细日志可用 `sudo journalctl -u misakay-server -n 100 --no-pager` 查看。
 
 ### 4. 配置 Web 管理入口
 
@@ -151,8 +148,9 @@ panel.example.com {
 
 | 现象 | 检查 |
 | --- | --- |
-| 生成脚本提示未启用自动入组 | 核对 `MISAKAY_PUBLIC_URL`、`MISAKAY_NODE_CA_KEY`、`MISAKAY_AGENT_DIR`；私钥必须匹配 `node-ca.crt`。修改配置后重启控制端。 |
-| 下载失败 | 从 Agent 网络验证上面的 HTTPS 下载地址、证书 SAN、CA 信任、端口可达性及文件名。不要用 Web 管理域名代替 Agent 地址。 |
+| 生成脚本提示未启用自动入组 | 核对 `MISAKAY_PUBLIC_URL` 和 `MISAKAY_NODE_CA_KEY`；私钥必须匹配 `node-ca.crt`。修改配置后重启控制端。 |
+| GitHub 下载失败 | 从 Agent 网络检查 GitHub 与其下载域名的连通性、系统 CA 及 Release 文件是否存在。校验失败时不要继续安装。 |
+| 下载成功但入组失败 | 检查 `MISAKAY_PUBLIC_URL` 与证书 SAN、控制端 CA 信任、端口及入组脚本有效期。不要用 Web 管理域名代替 Agent 地址。 |
 | Agent 在线但业务端口不通 | 查看已应用版本及上报错误；在入口 Agent 用 `sudo ss -lntup` 核对端口、协议和绑定地址，再检查防火墙与实际出站节点到目标的连通性。私网／回环目标默认不允许，仅在受信场景给实际出站 Agent 显式设置 `-allow-private-targets`。 |
 | 老 Agent 绑定 `127.0.0.1` | 用 `sudo systemctl cat misakay-agent` 核对启动参数。可用新版脚本更新，或以 drop-in 保留原参数并加入 `-bind=0.0.0.0` 或指定入口 IP，之后 `daemon-reload`、重启 Agent，再从外部验证。 |
 
